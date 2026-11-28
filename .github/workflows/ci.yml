@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: PHPUnit (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # El SDK de PHP exige PHP 8.1 o superior.
+        php: ['8.1', '8.3']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: plugin
+      # El SDK aún no está en Packagist: composer.json lo toma del repositorio vecino ../sdk-php-library.
+      - uses: actions/checkout@v7
+        with:
+          repository: Tikkedo/sdk-php-library
+          path: sdk-php-library
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, json, mbstring
+          coverage: none
+          tools: composer:v2
+      - name: php -l
+        working-directory: plugin
+        run: find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
+      - working-directory: plugin
+        run: composer install --no-interaction --no-progress
+      - working-directory: plugin
+        run: vendor/bin/phpunit

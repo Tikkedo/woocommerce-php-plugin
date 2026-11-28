@@ -1,0 +1,62 @@
+#!/usr/bin/env sh
+# Prueba e2e contra una API de Tikkedo (por defecto, la local en http://host.docker.internal:8090).
+# Uso: TIKKEDO_API_KEY="$(cat ruta/a/la/llave)" [TIKKEDO_ISSUER_RUC=20…] e2e/run.sh
+# Deja los contenedores arriba para inspeccionarlos; para borrarlos: docker compose -f e2e/docker-compose.yml down -v
+set -eu
+cd "$(dirname "$0")"
+: "${TIKKEDO_API_KEY:?Defina TIKKEDO_API_KEY con una llave tk_test_}"
+TIKKEDO_BASE_URL="${TIKKEDO_BASE_URL:-http://host.docker.internal:8090}"
+TIKKEDO_WEBHOOK_SECRET="whsec_e2e_$(openssl rand -hex 12)"
+TIKKEDO_ISSUER_RUC="${TIKKEDO_ISSUER_RUC:-}"
+export TIKKEDO_API_KEY TIKKEDO_WEBHOOK_SECRET TIKKEDO_ISSUER_RUC
+SITE=http://localhost:8098
+
+wp() { docker compose run --rm -T -e TIKKEDO_API_KEY -e TIKKEDO_WEBHOOK_SECRET -e TIKKEDO_ISSUER_RUC cli "$@"; }
+step() { printf '\n== %s\n' "$1"; }
+
+step "Zip de distribución"
+../bin/build-zip.sh >/dev/null
+
+step "WordPress + WooCommerce"
+docker compose up -d --wait db wordpress
+until wp config path >/dev/null 2>&1; do sleep 2; done
+wp core is-installed 2>/dev/null || wp core install --url="$SITE" --title=Tienda --admin_user=admin --admin_password=admin --admin_email=admin@example.com --skip-email
+wp plugin is-installed woocommerce || wp plugin install woocommerce
+wp plugin activate woocommerce tikkedo
+wp config set TIKKEDO_BASE_URL "$TIKKEDO_BASE_URL"
+wp eval-file /scenario.php setup
+
+step "Pedidos (factura con cupón, boleta sin DNI, factura con RUC inválido)"
+wp eval-file /scenario.php orders
+wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force
+wp eval-file /scenario.php show
+
+step "Reintento del pedido con error"
+wp eval-file /scenario.php retry
+
+step "Webhook: firma válida e inválida"
+STATE="$(wp eval-file /scenario.php show)"
+BOLETA_DOC="$(printf '%s' "$STATE" | php -r '$s=json_decode(stream_get_contents(STDIN),true); echo $s[1]["docs"][0]["id"];')"
+BODY="{\"id\":\"evt_e2e_1\",\"type\":\"document.accepted\",\"data\":{\"documentId\":\"$BOLETA_DOC\",\"status\":\"accepted\",\"sunat\":{\"code\":\"0\",\"message\":\"Aceptada (simulado)\"}}}"
+T="$(date +%s)"
+SIG="t=$T,v1=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$TIKKEDO_WEBHOOK_SECRET" -r | cut -d' ' -f1)"
+curl -s -w ' firma válida: %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: $SIG" --data-raw "$BODY" "$SITE/?rest_route=/tikkedo/v1/webhook"
+curl -s -o /dev/null -w 'firma inválida: %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: t=$T,v1=00" --data-raw "$BODY" "$SITE/?rest_route=/tikkedo/v1/webhook"
+
+step "PDF desde la página del pedido (clave del pedido)"
+FACTURA_URL="$(printf '%s' "$STATE" | php -r '$s=json_decode(stream_get_contents(STDIN),true); echo "order=".$s[0]["order"]."&doc=".$s[0]["docs"][0]["id"]."&key=".$s[0]["key"];')"
+# El comprobante puede seguir en pending unos segundos: el PDF existe cuando se firma.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  MAGIC="$(curl -s "$SITE/wp-admin/admin-post.php?action=tikkedo_file&file=pdf&$FACTURA_URL" | head -c 4)"
+  [ "$MAGIC" = "%PDF" ] && break
+  sleep 3
+done
+echo "PDF: $MAGIC"
+curl -s -o /dev/null -w 'sin clave: %{http_code}\n' "$SITE/wp-admin/admin-post.php?action=tikkedo_file&file=pdf&$(printf '%s' "$FACTURA_URL" | sed 's/&key=.*//')"
+
+wp eval 'foreach (get_option("tikkedo_e2e_orders") as $id) { echo $id, " ", wp_json_encode(array_column(Tikkedo_Emitter::docs(wc_get_order($id)), "status", "number")), "\n"; }'
+
+step "Reembolsos: total de la factura (motivo 01) y parcial de la boleta (motivo 07)"
+wp eval-file /scenario.php refunds
+wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force
+wp eval-file /scenario.php show

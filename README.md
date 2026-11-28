@@ -1,0 +1,128 @@
+# Tikkedo para WooCommerce
+
+Plugin de WooCommerce que emite la boleta o la factura electrónica de cada pedido ante SUNAT (Perú) con la [API de Tikkedo](https://docs.tikkedo.com), y la nota de crédito cuando el pedido se reembolsa.
+
+- El cliente elige boleta o factura en el checkout. Para la factura se pide el RUC, que se valida con su dígito verificador, y la razón social.
+- El comprobante se emite cuando el pedido pasa a "Completado" o a "Procesando", según los ajustes.
+- El número, el estado y los enlaces al PDF y al XML quedan en el pedido. El cliente ve su comprobante y su PDF en "Mi cuenta".
+- Los webhooks de Tikkedo actualizan el estado del comprobante, por ejemplo cuando SUNAT acepta una boleta en el resumen diario.
+- Si la emisión falla, queda una nota en el pedido y un botón para reintentar.
+
+El plugin no está publicado en wordpress.org. Se instala desde su zip de distribución.
+
+## Requisitos
+
+- WordPress 6.4 o superior y WooCommerce 8.2 o superior.
+- PHP 8.1 o superior, con `curl`, `json` y `mbstring`. Es el mínimo del [SDK de PHP de Tikkedo](https://github.com/Tikkedo/sdk-php-library), que el plugin usa para llamar a la API.
+- El checkout clásico (shortcode `[woocommerce_checkout]`). Ver [Limitaciones](#limitaciones).
+- Una cuenta de Tikkedo con su llave de API. Hoy solo está habilitado el sandbox (`tk_test_…`): con una llave `tk_live_…`, la API responde `403 PRODUCTION_NOT_ENABLED`.
+
+## Instalación
+
+1. Genere el zip con `composer build` (ver [Desarrollo](#desarrollo)) o use uno ya generado.
+2. En WordPress, vaya a **Plugins › Añadir nuevo › Subir plugin**, elija `tikkedo.zip` y active el plugin.
+
+El zip incluye el SDK de PHP en `vendor/`, así que no necesita Composer en el servidor.
+
+## Configuración
+
+En **WooCommerce › Ajustes › Tikkedo**:
+
+| Ajuste | Descripción |
+|---|---|
+| Llave de API | `tk_test_…` o `tk_live_…`. Después de guardarla solo se muestran su prefijo y sus últimos 4 caracteres. Para conservarla, deje el campo vacío. |
+| RUC emisor | Solo si su cuenta de Tikkedo tiene varias empresas. Sin este dato, la API responde `422 ISSUER_REQUIRED`. |
+| Emitir el comprobante | Al pasar el pedido a "Completado" (por defecto) o a "Procesando". |
+| Series | Boletas (`B001`), facturas (`F001`) y sus notas de crédito (`BC01`, `FC01`). Use series propias para las notas: el correlativo es por serie. |
+| Afectación de las líneas sin impuesto | Para las líneas en las que WooCommerce no calculó impuesto: gravado (el precio incluye IGV), exonerado o inafecto. |
+| Secreto del webhook | `whsec_…`. Igual que la llave, no se vuelve a mostrar completo. |
+
+La emisión se encola con Action Scheduler (incluido en WooCommerce), así que el cambio de estado del pedido no espera la respuesta de SUNAT.
+
+## Cómo se arma el comprobante
+
+| Pedido | Comprobante |
+|---|---|
+| Productos, envío y cargos | Un ítem por línea, con `unitPrice` (precio unitario **con** IGV) = (total de la línea + su impuesto) / cantidad. |
+| Línea con impuesto en WooCommerce | `taxCode: "10"` (gravado). |
+| Línea sin impuesto | La afectación configurada en los ajustes. |
+| Cupones | Ya están restados del total de cada línea: la API no acepta montos negativos. |
+| Líneas de monto cero (por ejemplo, envío gratis) | No se envían. |
+| Moneda | La del pedido: `PEN`, `USD` o `EUR`. Otra moneda deja un error en el pedido. |
+| Factura | Cliente con RUC (`documentType: "6"`), razón social y la dirección de facturación. |
+| Boleta con DNI | `documentType: "1"`. |
+| Boleta sin DNI | `documentType: "0"` (sin documento) y el nombre de facturación. |
+
+El DNI es opcional en la boleta. La documentación de la API no fija un monto a partir del cual sea obligatorio, así que el plugin no lo exige. Si su negocio debe pedirlo, por ejemplo por el monto de la venta, valídelo en su tienda.
+
+Tikkedo calcula el valor de venta y el IGV por línea, con redondeo al céntimo. Si la tasa de impuesto de WooCommerce no es la del comprobante, o por el redondeo, el total del comprobante puede diferir en céntimos del total del pedido.
+
+### Idempotencia
+
+Cada comprobante se envía con una `Idempotency-Key` que identifica la venta: `wc-<sitio>-<pedido>-<tipo>`, donde `<sitio>` es un hash corto de la URL de la tienda, para que dos tiendas con la misma cuenta no compartan llaves. Si un reintento repite la llamada, la API devuelve el comprobante original y no emite otro. Las notas de crédito usan `wc-<sitio>-<pedido>-07-<reembolso>`.
+
+Si SUNAT rechaza el comprobante o queda inválido, **Reintentar** emite uno nuevo con la llave `…-r1`, `…-r2`, etc. Antes de reintentar, corrija el dato que indica la nota del pedido.
+
+## Notas de crédito
+
+Al reembolsar un pedido con comprobante vigente se emite una nota de crédito, según [Emitir una nota de crédito](https://docs.tikkedo.com/emitir/nota-de-credito/):
+
+- **Reembolso total** (el monto es el total del pedido y no hubo reembolsos anteriores): motivo `01` (anulación de la operación), con los mismos ítems del comprobante.
+- **Reembolso parcial**: motivo `07` (devolución por ítem), con las líneas reembolsadas. Si el reembolso no indica líneas (solo un monto), no se emite la nota: queda un aviso en el pedido para que indique los ítems o la emita desde el panel de Tikkedo.
+
+La nota lleva el mismo cliente del comprobante que modifica.
+
+## Webhook
+
+1. Registre la URL `https://su-tienda.com/wp-json/tikkedo/v1/webhook` como endpoint en Tikkedo (ver [Configurar endpoints](https://docs.tikkedo.com/webhooks/configurar/)). La URL exacta aparece en los ajustes del plugin.
+2. Copie el `secret` de la respuesta en **Secreto del webhook**.
+
+El endpoint verifica la firma `X-Tikkedo-Signature` con el SDK, sobre el cuerpo crudo, y actualiza el estado del comprobante en su pedido (`document.accepted`, `document.rejected`, `document.voided`, etc.). Responde `400` si la firma no es válida y `200` en los demás casos, también si el comprobante no es de esta tienda, para que Tikkedo no reintente. Aplicar el mismo evento dos veces no cambia nada.
+
+Tikkedo solo entrega webhooks a URL HTTPS públicas. En un entorno local, use un túnel HTTPS.
+
+## Archivos del comprobante
+
+La API entrega el PDF y el XML solo con la llave, así que el plugin los sirve desde WordPress (`wp-admin/admin-post.php?action=tikkedo_file`). Pueden descargarlos quienes gestionan pedidos y quien tiene la clave del pedido, la misma que usa WooCommerce en la página de pedido recibido, también para compras como invitado. El PDF se pide a la API en cada descarga.
+
+## Limitaciones
+
+- **Checkout por bloques**: no está soportado. Los campos de boleta o factura usan el filtro `woocommerce_checkout_fields`, que solo aplica al checkout clásico. El plugin lo declara incompatible, así que WooCommerce lo advierte si su tienda usa el bloque de checkout. Soportarlo requiere registrar los campos con la API de campos adicionales del checkout por bloques y validar el RUC en ese flujo.
+- **Líneas gratuitas**: las líneas de monto cero se omiten. SUNAT trata los regalos como transferencia gratuita, que la API todavía no admite.
+- **Cargos negativos** (descuentos cargados como un cargo con monto negativo): la API no admite montos negativos y el pedido queda con un error. Use cupones.
+- **Reembolsos sin líneas**: no generan nota de crédito automática (ver [Notas de crédito](#notas-de-crédito)).
+- **Anulación (comunicación de baja)**: no se pide desde WooCommerce. Use el panel o la API.
+- **Datos del cliente**: el RUC, la razón social y el DNI se toman del checkout. Si cambian después de emitir, el comprobante no cambia.
+- **Reinstalación**: si la base de datos de la tienda se reinicia y los ids de pedido se repiten, las llaves de idempotencia también se repiten. La API devuelve el comprobante anterior si el cuerpo es idéntico, o `409 IDEMPOTENCY_KEY_REUSED` si es distinto.
+
+## Desarrollo
+
+El SDK de PHP aún no está en Packagist. `composer.json` lo toma de un repositorio `path` (`../sdk-php-library`, con `symlink: false`), así que clone ambos repositorios uno al lado del otro:
+
+```bash
+git clone https://github.com/Tikkedo/sdk-php-library.git
+git clone <este repositorio> woocommerce-php-plugin
+cd woocommerce-php-plugin
+composer install
+composer test        # PHPUnit: payload desde un pedido simulado, RUC, checkout y webhook. Sin WordPress.
+composer build       # dist/tikkedo.zip con el SDK dentro de vendor/
+```
+
+Cuando el SDK esté en Packagist, basta con quitar el bloque `repositories` y requerir `tikkedo/tikkedo-php` con su versión.
+
+La URL de la API se cambia con la constante `TIKKEDO_BASE_URL` en `wp-config.php`, por ejemplo para probar contra una API local.
+
+### Prueba e2e con Docker
+
+`e2e/run.sh` levanta WordPress, WooCommerce y MySQL con Docker Compose, instala el plugin desde `dist/`, crea pedidos y emite contra la API indicada:
+
+```bash
+TIKKEDO_API_KEY="$(cat ruta/a/la/llave)" TIKKEDO_ISSUER_RUC=20000000001 e2e/run.sh
+docker compose -f e2e/docker-compose.yml down -v
+```
+
+Cubre una factura con cupón y envío, una boleta sin DNI, un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. La llave se pasa por variable de entorno y no se escribe en archivos.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).

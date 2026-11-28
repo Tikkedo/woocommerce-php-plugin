@@ -1,0 +1,37 @@
+{
+    "name": "tikkedo/woocommerce-tikkedo",
+    "description": "Plugin de WooCommerce que emite la boleta o la factura electrónica de cada pedido con la API de Tikkedo (SUNAT, Perú).",
+    "type": "wordpress-plugin",
+    "license": "MIT",
+    "homepage": "https://docs.tikkedo.com",
+    "require": {
+        "php": ">=8.1",
+        "tikkedo/tikkedo-php": "dev-main"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "10.5.66"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../sdk-php-library",
+            "options": {
+                "symlink": false
+            }
+        }
+    ],
+    "autoload": {
+        "classmap": [
+            "includes/"
+        ]
+    },
+    "scripts": {
+        "test": "phpunit",
+        "build": "bin/build-zip.sh"
+    },
+    "config": {
+        "sort-packages": true,
+        "optimize-autoloader": true
+    },
+    "minimum-stability": "stable"
+}
