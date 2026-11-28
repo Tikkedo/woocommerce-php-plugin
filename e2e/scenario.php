@@ -169,6 +169,68 @@ switch ( $phase ) {
 		update_option( 'tikkedo_e2e_orders', array_merge( get_option( 'tikkedo_e2e_orders', array() ), array( $order->get_id() ) ) );
 		break;
 
+	case 'audit_setup':
+		// Pedido pendiente (sin comprobante) con un reembolso parcial del envío: el reembolso llega antes que la boleta.
+		$product = wc_get_product( wc_get_product_id_by_sku( 'POLO-1' ) );
+		$order   = wc_create_order();
+		$order->add_product( $product, 1 );
+		$order->set_billing_first_name( 'Rosa' );
+		$order->set_billing_last_name( 'Huamán' );
+		$order->set_billing_email( 'rosa@example.com' );
+		$order->set_billing_country( 'PE' );
+		$shipping = new WC_Order_Item_Shipping();
+		$shipping->set_method_title( 'Envío a Lima' );
+		$shipping->set_total( '8.47' );
+		$order->add_item( $shipping );
+		$order->update_meta_data( '_billing_tikkedo_doc_type', '03' );
+		$order->calculate_totals();
+		$order->save();
+		$shipping = current( $order->get_items( 'shipping' ) );
+		wc_create_refund(
+			array(
+				'order_id'   => $order->get_id(),
+				'amount'     => (float) $shipping->get_total() + (float) $shipping->get_total_tax(),
+				'reason'     => 'Devolución del envío',
+				'line_items' => array(
+					$shipping->get_id() => array(
+						'qty'          => 0,
+						'refund_total' => $shipping->get_total(),
+						'refund_tax'   => $shipping->get_taxes()['total'],
+					),
+				),
+			)
+		);
+		update_option( 'tikkedo_e2e_audit', $order->get_id() );
+		break;
+
+	case 'audit_complete':
+		wc_get_order( get_option( 'tikkedo_e2e_audit' ) )->update_status( 'completed' );
+		break;
+
+	case 'audit_retry':
+		Tikkedo_Emitter::retry( (int) get_option( 'tikkedo_e2e_audit' ) );
+		break;
+
+	case 'audit_show':
+		$order = wc_get_order( get_option( 'tikkedo_e2e_audit' ) );
+		$docs  = array_map(
+			static fn( $d ) => array_intersect_key( $d, array_flip( array( 'id', 'type', 'number', 'status', 'key', 'refund_id' ) ) ),
+			array_values( Tikkedo_Emitter::docs( $order ) )
+		);
+		// La llave sin el hash del sitio, para leerla mejor.
+		foreach ( $docs as &$doc ) {
+			$doc['key'] = preg_replace( '/^wc-[0-9a-f]{8}-/', 'wc-…-', $doc['key'] );
+		}
+		echo wp_json_encode(
+			array(
+				'order' => $order->get_id(),
+				'error' => $order->get_meta( Tikkedo_Emitter::ERROR ),
+				'docs'  => $docs,
+			),
+			JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+		), "\n";
+		break;
+
 	case 'show':
 		$out = array();
 		foreach ( get_option( 'tikkedo_e2e_orders', array() ) as $id ) {

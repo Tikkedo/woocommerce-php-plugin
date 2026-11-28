@@ -30,9 +30,9 @@ En **WooCommerce › Ajustes › Tikkedo**:
 | Ajuste | Descripción |
 |---|---|
 | Llave de API | `tk_test_…` o `tk_live_…`. Después de guardarla solo se muestran su prefijo y sus últimos 4 caracteres. Para conservarla, deje el campo vacío. |
-| RUC emisor | Solo si su cuenta de Tikkedo tiene varias empresas. Sin este dato, la API responde `422 ISSUER_REQUIRED`. |
+| RUC emisor | Solo si su cuenta de Tikkedo tiene varias empresas. Sin este dato, la API responde `422 ISSUER_REQUIRED`. Se valida con su dígito verificador al guardar. |
 | Emitir el comprobante | Al pasar el pedido a "Completado" (por defecto) o a "Procesando". |
-| Series | Boletas (`B001`), facturas (`F001`) y sus notas de crédito (`BC01`, `FC01`). Use series propias para las notas: el correlativo es por serie. |
+| Series | Boletas (`B001`), facturas (`F001`) y sus notas de crédito (`BC01`, `FC01`). Use series propias para las notas: el correlativo es por serie. Al guardar se pasan a mayúsculas y se validan: 4 caracteres, que empiezan con `F` (facturas y sus notas) o `B` (boletas y sus notas). Una serie inválida no se guarda. |
 | Correo al cliente | "Enviar el comprobante al correo del cliente", activado por defecto. Envía el correo de facturación del pedido en `customer.email`, y Tikkedo le manda el PDF y el XML al cliente. |
 | Afectación de las líneas sin impuesto | Para las líneas en las que WooCommerce no calculó impuesto: gravado (el precio incluye IGV), exonerado o inafecto. |
 | Secreto del webhook | `whsec_…`. Igual que la llave, no se vuelve a mostrar completo. |
@@ -80,7 +80,9 @@ Tikkedo calcula el valor de venta y el IGV por línea, con redondeo al céntimo.
 
 Cada comprobante se envía con una `Idempotency-Key` que identifica la venta: `wc-<sitio>-<pedido>-<tipo>`, donde `<sitio>` es un hash corto de la URL de la tienda, para que dos tiendas con la misma cuenta no compartan llaves. Si un reintento repite la llamada, la API devuelve el comprobante original y no emite otro. Las notas de crédito usan `wc-<sitio>-<pedido>-07-<reembolso>`.
 
-Si SUNAT rechaza el comprobante o queda inválido, **Reintentar** emite uno nuevo con la llave `…-r1`, `…-r2`, etc. Antes de reintentar, corrija el dato que indica la nota del pedido.
+Si SUNAT rechaza el comprobante o queda inválido, **Reintentar** emite uno nuevo con la llave `…-r1`, `…-r2`, etc. (lo mismo con una nota de crédito rechazada). Antes de reintentar, corrija el dato que indica la nota del pedido.
+
+La llave solo cambia cuando el comprobante anterior quedó guardado en el pedido y rechazado. Tras un timeout, un error de red o un error de la API (`4xx` o `5xx`), el reintento usa la misma llave: si el comprobante llegó a crearse, la API devuelve el original en lugar de emitir otro. Un `422` no deja registrada la llave, así que, después de corregir el dato o el ajuste, el mismo reintento emite el comprobante.
 
 ## Notas de crédito
 
@@ -89,6 +91,8 @@ Al reembolsar un pedido con comprobante vigente se emite una nota de crédito, s
 - **Reembolso total** (el monto es el total del pedido y no hubo reembolsos anteriores): motivo `01` (anulación de la operación), con los mismos ítems del comprobante.
 - **Reembolso parcial**: motivo `07` (devolución por ítem), con las líneas reembolsadas. Si el reembolso no indica líneas (solo un monto), no se emite la nota: queda un aviso en el pedido para que indique los ítems o la emita desde el panel de Tikkedo.
 
+Si el reembolso llega antes que el comprobante (por ejemplo, un pedido reembolsado antes de completarse), la nota se emite justo después del comprobante. Mientras tanto, el pedido muestra el aviso y el botón **Reintentar**.
+
 La nota lleva el mismo cliente del comprobante que modifica.
 
 ## Webhook
@@ -96,7 +100,14 @@ La nota lleva el mismo cliente del comprobante que modifica.
 1. Registre la URL `https://su-tienda.com/wp-json/tikkedo/v1/webhook` como endpoint en Tikkedo (ver [Configurar endpoints](https://docs.tikkedo.com/webhooks/configurar/)). La URL exacta aparece en los ajustes del plugin.
 2. Copie el `secret` de la respuesta en **Secreto del webhook**.
 
-El endpoint verifica la firma `X-Tikkedo-Signature` con el SDK, sobre el cuerpo crudo, y actualiza el estado del comprobante en su pedido (`document.accepted`, `document.rejected`, `document.voided`, etc.). Responde `400` si la firma no es válida y `200` en los demás casos, también si el comprobante no es de esta tienda, para que Tikkedo no reintente. Aplicar el mismo evento dos veces no cambia nada.
+El endpoint verifica la firma `X-Tikkedo-Signature` con el SDK, sobre el cuerpo crudo, y actualiza el estado del comprobante en su pedido (`document.accepted`, `document.rejected`, `document.voided`, etc.). Respuestas:
+
+- `400` si la firma no es válida.
+- `409` si ningún pedido tiene ese comprobante y el comprobante se creó hace menos de 10 minutos (según su fecha de creación en el evento o, si no la trae, la fecha del evento). Cubre el caso en que el webhook llega antes de que la tienda guarde la respuesta de la emisión: Tikkedo reintenta la entrega.
+- `200` con `result: "ignored"` si ningún pedido tiene el comprobante y es más antiguo: es de otro sistema de la misma cuenta (por ejemplo, del panel), y así no queda como entrega fallida.
+- `200` en los demás casos.
+
+Los eventos pueden llegar repetidos o desordenados. Aplicar el mismo evento dos veces no cambia nada, un estado definitivo (`accepted`, `accepted_with_observations`, `rejected`, `invalid`, `voided`) no vuelve a uno intermedio, y un comprobante anulado (`voided`) no cambia más.
 
 Tikkedo solo entrega webhooks a URL HTTPS públicas. En un entorno local, use un túnel HTTPS.
 
@@ -112,6 +123,10 @@ La API entrega el PDF y el XML solo con la llave, así que el plugin los sirve d
 - **Anulación (comunicación de baja)**: no se pide desde WooCommerce. Use el panel o la API.
 - **Datos del cliente**: el RUC, la razón social y el DNI se toman del checkout. Si cambian después de emitir, el comprobante no cambia.
 - **Reinstalación**: si la base de datos de la tienda se reinicia y los ids de pedido se repiten, las llaves de idempotencia también se repiten. La API devuelve el comprobante anterior si el cuerpo es idéntico, o `409 IDEMPOTENCY_KEY_REUSED` si es distinto.
+
+## Desinstalación
+
+Al borrar el plugin desde **Plugins**, `uninstall.php` elimina todas sus opciones, incluidas la llave de API y el secreto del webhook. Los comprobantes guardados en los pedidos se conservan, porque son registros tributarios de la tienda.
 
 ## Desarrollo
 
@@ -139,7 +154,7 @@ TIKKEDO_API_KEY="$(cat ruta/a/la/llave)" TIKKEDO_ISSUER_RUC=20000000001 e2e/run.
 docker compose -f e2e/docker-compose.yml down -v
 ```
 
-Cubre una factura con cupón y envío, una boleta sin DNI, una factura hecha con el checkout por bloques por la Store API (y el rechazo de un RUC con dígito verificador incorrecto), un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. Con `TIKKEDO_PG_CONTAINER=<contenedor de Postgres de la API local>`, revisa además que cada comprobante tenga el correo de facturación en `customer_email`, porque `GET /v1/documents/{id}` no lo devuelve. La llave se pasa por variable de entorno y no se escribe en archivos.
+Cubre una factura con cupón y envío, una boleta sin DNI, una factura hecha con el checkout por bloques por la Store API (y el rechazo de un RUC con dígito verificador incorrecto), un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF, las notas de crédito total y parcial, y los casos de la auditoría: reembolso antes que el comprobante, reintento tras un error de red (misma llave), reemisión de una boleta y de una nota rechazadas (`-r1`), webhooks desordenados y de un comprobante desconocido (`409` si es reciente), validación de series y RUC al guardar los ajustes y `uninstall.php`. Con `TIKKEDO_PG_CONTAINER=<contenedor de Postgres de la API local>`, revisa además que cada comprobante tenga el correo de facturación en `customer_email`, porque `GET /v1/documents/{id}` no lo devuelve. La llave se pasa por variable de entorno y no se escribe en archivos.
 
 ## Licencia
 

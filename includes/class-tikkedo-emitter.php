@@ -16,10 +16,9 @@ use Tikkedo\TikkedoClient;
  */
 final class Tikkedo_Emitter {
 
-	public const DOCS    = '_tikkedo_docs';
-	public const DOC_ID  = '_tikkedo_doc_id';
-	public const ERROR   = '_tikkedo_error';
-	public const ATTEMPT = '_tikkedo_attempt';
+	public const DOCS   = '_tikkedo_docs';
+	public const DOC_ID = '_tikkedo_doc_id';
+	public const ERROR  = '_tikkedo_error';
 
 	/** Estados finales en los que el comprobante no vale y se puede emitir otro. */
 	public const FAILED = array( 'rejected', 'invalid' );
@@ -96,7 +95,8 @@ final class Tikkedo_Emitter {
 	}
 
 	/**
-	 * Emite la factura o boleta del pedido, si aún no la tiene.
+	 * Emite la factura o boleta del pedido, si aún no la tiene, y después las notas de crédito de los reembolsos que
+	 * llegaron antes que el comprobante.
 	 *
 	 * @param int  $order_id Pedido.
 	 * @param bool $reissue  Si el comprobante anterior fue rechazado o inválido, emite uno nuevo (con otra llave).
@@ -107,26 +107,26 @@ final class Tikkedo_Emitter {
 			return;
 		}
 
-		$attempt = (int) $order->get_meta( self::ATTEMPT );
 		$invoice = self::invoice( $order );
-		if ( null !== $invoice ) {
-			if ( ! $reissue || ! in_array( $invoice['status'], self::FAILED, true ) ) {
+		if ( null === $invoice || ( $reissue && in_array( $invoice['status'], self::FAILED, true ) ) ) {
+			try {
+				$payload = Tikkedo_Payload::document( $order, Tikkedo_Settings::get() );
+			} catch ( InvalidArgumentException $e ) {
+				self::fail( $order, $e->getMessage() );
 				return;
 			}
-			++$attempt;
-			$order->update_meta_data( self::ATTEMPT, $attempt );
+			$previous = array_filter( self::docs( $order ), static fn( $doc ) => Tikkedo_Payload::CREDIT_NOTE !== $doc['type'] );
+			$invoice  = self::issue( $order, $payload, self::key( self::base_key( $order, $payload['documentType'] ), count( $previous ) ), null );
+			if ( null === $invoice ) {
+				return;
+			}
 		}
 
-		$settings = Tikkedo_Settings::get();
-		try {
-			$payload = Tikkedo_Payload::document( $order, $settings );
-		} catch ( InvalidArgumentException $e ) {
-			self::fail( $order, $e->getMessage() );
-			return;
+		if ( ! in_array( $invoice['status'], self::FAILED, true ) ) {
+			foreach ( $order->get_refunds() as $refund ) {
+				self::emit_credit_note( $order_id, $refund->get_id() );
+			}
 		}
-
-		$key = self::key( $order, $payload['documentType'] ) . ( $attempt > 0 ? '-r' . $attempt : '' );
-		self::issue( $order, $payload, $key, null );
 	}
 
 	/**
@@ -142,18 +142,22 @@ final class Tikkedo_Emitter {
 			return;
 		}
 
-		$invoice = self::invoice( $order );
-		$notes   = array_filter( self::docs( $order ), static fn( $doc ) => Tikkedo_Payload::CREDIT_NOTE === $doc['type'] );
-		if ( in_array( (int) $refund_id, array_column( $notes, 'refund_id' ), true ) ) {
-			return;
+		$notes = array_filter( self::docs( $order ), static fn( $doc ) => Tikkedo_Payload::CREDIT_NOTE === $doc['type'] );
+		$mine  = array_filter( $notes, static fn( $doc ) => (int) $refund_id === (int) $doc['refund_id'] );
+		$valid = static fn( $doc ) => ! in_array( $doc['status'], self::FAILED, true );
+		if ( array() !== array_filter( $mine, $valid ) ) {
+			return; // Ya tiene una nota vigente.
 		}
+
+		$invoice = self::invoice( $order );
 		if ( null === $invoice || in_array( $invoice['status'], self::FAILED, true ) ) {
 			/* translators: %d: id del reembolso. */
-			$order->add_order_note( sprintf( __( 'Tikkedo: no se emitió la nota de crédito del reembolso %d porque el pedido no tiene un comprobante vigente.', 'tikkedo' ), $refund_id ) );
+			self::fail( $order, sprintf( __( 'La nota de crédito del reembolso %d se emitirá cuando el pedido tenga un comprobante vigente.', 'tikkedo' ), $refund_id ) );
 			return;
 		}
 
-		$full = array() === $notes && abs( (float) $refund->get_amount() ) >= (float) $order->get_total() - 0.005;
+		$others = array_filter( array_diff_key( $notes, $mine ), $valid );
+		$full   = array() === $others && abs( (float) $refund->get_amount() ) >= (float) $order->get_total() - 0.005;
 		try {
 			$payload = Tikkedo_Payload::credit_note( $invoice, $refund, $full, Tikkedo_Settings::get() );
 		} catch ( InvalidArgumentException $e ) {
@@ -162,7 +166,20 @@ final class Tikkedo_Emitter {
 			return;
 		}
 
-		self::issue( $order, $payload, self::key( $order, Tikkedo_Payload::CREDIT_NOTE ) . '-' . (int) $refund_id, (int) $refund_id );
+		$base = self::base_key( $order, Tikkedo_Payload::CREDIT_NOTE ) . '-' . (int) $refund_id;
+		self::issue( $order, $payload, self::key( $base, count( $mine ) ), (int) $refund_id );
+	}
+
+	/**
+	 * Llave de idempotencia de un intento. Solo cambia cuando el comprobante anterior quedó guardado y rechazado o
+	 * inválido: tras un timeout o un error de red no hay comprobante guardado, así que el reintento repite la misma
+	 * llave y la API devuelve el comprobante original si llegó a crearse.
+	 *
+	 * @param string $base     Llave base de la venta.
+	 * @param int    $rejected Comprobantes ya emitidos y rechazados para esa venta.
+	 */
+	public static function key( string $base, int $rejected ): string {
+		return $rejected > 0 ? $base . '-r' . $rejected : $base;
 	}
 
 	/**
@@ -178,21 +195,19 @@ final class Tikkedo_Emitter {
 		// Si algo vuelve a fallar, fail() registra el error de nuevo.
 		$order->delete_meta_data( self::ERROR );
 		$order->save();
-		self::emit( $order_id, true );
-		foreach ( $order->get_refunds() as $refund ) {
-			self::emit_credit_note( $order_id, $refund->get_id() );
-		}
+		self::emit( $order_id, true ); // También emite las notas de crédito pendientes.
 	}
 
 	/**
-	 * Aplica un evento de webhook al pedido del comprobante. Devuelve si cambió algo.
+	 * Aplica un evento de webhook al pedido del comprobante. Devuelve 'updated', 'unchanged' o 'unknown' (ningún
+	 * pedido tiene ese comprobante, por ejemplo porque el webhook llegó antes de que se guardara la respuesta).
 	 *
 	 * @param array $event Evento verificado.
 	 */
-	public static function handle_event( array $event ): bool {
+	public static function handle_event( array $event ): string {
 		$document_id = (string) ( $event['data']['documentId'] ?? '' );
 		if ( '' === $document_id ) {
-			return false;
+			return 'unchanged';
 		}
 		$orders = wc_get_orders(
 			array(
@@ -204,13 +219,13 @@ final class Tikkedo_Emitter {
 			)
 		);
 		if ( array() === $orders ) {
-			return false;
+			return 'unknown';
 		}
 
 		$order = $orders[0];
 		$docs  = Tikkedo_Webhook::apply( self::docs( $order ), $event );
 		if ( null === $docs ) {
-			return false;
+			return 'unchanged';
 		}
 		$doc = $docs[ $document_id ];
 		/* translators: 1: número del comprobante, 2: estado, 3: mensaje de SUNAT. */
@@ -221,17 +236,17 @@ final class Tikkedo_Emitter {
 		$order->update_meta_data( self::DOCS, $docs );
 		$order->add_order_note( $note );
 		$order->save();
-		return true;
+		return 'updated';
 	}
 
 	/**
-	 * Llave de idempotencia: identifica la venta. Incluye un hash del sitio para que dos tiendas con la misma cuenta
-	 * de Tikkedo no compartan llaves.
+	 * Llave base de idempotencia: identifica la venta. Incluye un hash del sitio para que dos tiendas con la misma
+	 * cuenta de Tikkedo no compartan llaves.
 	 *
 	 * @param WC_Order $order Pedido.
 	 * @param string   $type  Tipo de comprobante.
 	 */
-	private static function key( $order, string $type ): string {
+	private static function base_key( $order, string $type ): string {
 		return 'wc-' . substr( md5( home_url() ), 0, 8 ) . '-' . $order->get_id() . '-' . $type;
 	}
 
@@ -242,8 +257,9 @@ final class Tikkedo_Emitter {
 	 * @param array    $payload   Cuerpo de POST /v1/documents.
 	 * @param string   $key       Llave de idempotencia.
 	 * @param int|null $refund_id Reembolso, si es una nota de crédito.
+	 * @return array|null El registro guardado, o null si no hubo respuesta o la API respondió con error.
 	 */
-	private static function issue( $order, array $payload, string $key, ?int $refund_id ): void {
+	private static function issue( $order, array $payload, string $key, ?int $refund_id ): ?array {
 		try {
 			$doc = self::client()->documents->create( $payload, array( 'idempotency_key' => $key ) );
 		} catch ( TikkedoException $e ) {
@@ -252,7 +268,7 @@ final class Tikkedo_Emitter {
 				$e->getDetails()
 			);
 			self::fail( $order, trim( $e->getMessage() . ' ' . implode( '; ', $details ) ) . ' [' . $e->getErrorCode() . ']' );
-			return;
+			return null;
 		}
 
 		$docs               = self::docs( $order );
@@ -267,6 +283,7 @@ final class Tikkedo_Emitter {
 			'customer'  => $payload['customer'],
 			'items'     => $payload['items'],
 			'refund_id' => $refund_id,
+			'key'       => $key,
 		);
 		$order->update_meta_data( self::DOCS, $docs );
 		$order->add_meta_data( self::DOC_ID, $doc['id'] );
@@ -282,6 +299,7 @@ final class Tikkedo_Emitter {
 		}
 		$order->add_order_note( $note );
 		$order->save();
+		return $docs[ $doc['id'] ];
 	}
 
 	/**

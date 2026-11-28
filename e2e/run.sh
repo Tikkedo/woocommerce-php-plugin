@@ -37,11 +37,15 @@ wp eval-file /scenario.php retry
 step "Webhook: firma válida e inválida"
 STATE="$(wp eval-file /scenario.php show)"
 BOLETA_DOC="$(printf '%s' "$STATE" | php -r '$s=json_decode(stream_get_contents(STDIN),true); echo $s[1]["docs"][0]["id"];')"
-BODY="{\"id\":\"evt_e2e_1\",\"type\":\"document.accepted\",\"data\":{\"documentId\":\"$BOLETA_DOC\",\"status\":\"accepted\",\"sunat\":{\"code\":\"0\",\"message\":\"Aceptada (simulado)\"}}}"
-T="$(date +%s)"
-SIG="t=$T,v1=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$TIKKEDO_WEBHOOK_SECRET" -r | cut -d' ' -f1)"
-curl -s -w ' firma válida: %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: $SIG" --data-raw "$BODY" "$SITE/?rest_route=/tikkedo/v1/webhook"
-curl -s -o /dev/null -w 'firma inválida: %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: t=$T,v1=00" --data-raw "$BODY" "$SITE/?rest_route=/tikkedo/v1/webhook"
+event() { # event <documentId> <status> [created]: entrega firmada como la del worker de webhooks de Tikkedo.
+  CREATED="${3:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  BODY="{\"id\":\"evt_$(openssl rand -hex 4)\",\"type\":\"document.$2\",\"created\":\"$CREATED\",\"data\":{\"documentId\":\"$1\",\"status\":\"$2\",\"sunat\":{\"code\":null,\"message\":\"(simulado)\"}}}"
+  T="$(date +%s)"
+  SIG="t=$T,v1=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$TIKKEDO_WEBHOOK_SECRET" -r | cut -d' ' -f1)"
+  curl -s -w ' %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: $SIG" --data-raw "$BODY" "$SITE/?rest_route=/tikkedo/v1/webhook"
+}
+echo "firma válida: $(event "$BOLETA_DOC" accepted)"
+curl -s -o /dev/null -w 'firma inválida: %{http_code}\n' -H 'Content-Type: application/json' -H "X-Tikkedo-Signature: t=$(date +%s),v1=00" --data-raw '{"id":"evt_x","type":"document.accepted","data":{}}' "$SITE/?rest_route=/tikkedo/v1/webhook"
 
 step "PDF desde la página del pedido (clave del pedido)"
 FACTURA_URL="$(printf '%s' "$STATE" | php -r '$s=json_decode(stream_get_contents(STDIN),true); echo "order=".$s[0]["order"]."&doc=".$s[0]["docs"][0]["id"]."&key=".$s[0]["key"];')"
@@ -76,6 +80,52 @@ wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --fo
 FINAL="$(wp eval-file /scenario.php show)"
 printf '%s\n' "$FINAL"
 
+step "Auditoría 1: reembolso antes que el comprobante"
+wp eval-file /scenario.php audit_setup
+wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force >/dev/null
+wp eval-file /scenario.php audit_show
+wp eval-file /scenario.php audit_complete
+wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force >/dev/null
+AUDIT="$(wp eval-file /scenario.php audit_show)"
+printf '%s\n' "$AUDIT"
+doc_id() { printf '%s' "$AUDIT" | php -r '$s=json_decode(stream_get_contents(STDIN),true); foreach($s["docs"] as $d) if($d["type"]===$argv[1]) $id=$d["id"]; echo $id;' "$1"; }
+
+step "Auditoría 2: boleta rechazada, reintento con error de red y reintento correcto"
+echo "rechazo simulado: $(event "$(doc_id 03)" rejected)"
+wp config set TIKKEDO_BASE_URL "http://host.docker.internal:9" >/dev/null
+wp eval-file /scenario.php audit_retry
+echo "tras el error de red: $(wp eval-file /scenario.php audit_show | php -r '$s=json_decode(stream_get_contents(STDIN),true); echo count($s["docs"]), " comprobantes; error: ", $s["error"];')"
+wp config set TIKKEDO_BASE_URL "$TIKKEDO_BASE_URL" >/dev/null
+wp eval-file /scenario.php audit_retry
+AUDIT="$(wp eval-file /scenario.php audit_show)"
+printf '%s\n' "$AUDIT"
+
+step "Auditoría 3: nota de crédito rechazada y reemitida"
+echo "rechazo simulado: $(event "$(doc_id 07)" rejected)"
+wp eval-file /scenario.php audit_retry
+AUDIT="$(wp eval-file /scenario.php audit_show)"
+printf '%s\n' "$AUDIT"
+
+step "Auditoría 4: webhooks desordenados y comprobante desconocido"
+echo "accepted: $(event "$(doc_id 03)" accepted)"
+echo "needs_review después de accepted: $(event "$(doc_id 03)" needs_review)"
+echo "voided: $(event "$(doc_id 03)" voided)"
+echo "accepted después de voided: $(event "$(doc_id 03)" accepted)"
+echo "comprobante desconocido y reciente: $(event "00000000-0000-4000-8000-000000000000" accepted)"
+echo "comprobante desconocido y antiguo: $(event "00000000-0000-4000-8000-000000000000" accepted 2026-01-01T00:00:00Z)"
+wp eval-file /scenario.php audit_show | grep '"status"'
+
+step "Auditoría 5: validación de la serie y del RUC emisor al guardar los ajustes"
+JAR="$(mktemp)"
+curl -s -c "$JAR" -b "$JAR" -o /dev/null "$SITE/wp-login.php"
+curl -s -c "$JAR" -b "$JAR" -o /dev/null -d "log=admin&pwd=admin&wp-submit=Log+In&testcookie=1" "$SITE/wp-login.php"
+FORM="$(curl -s -b "$JAR" "$SITE/wp-admin/admin.php?page=wc-settings&tab=tikkedo")"
+WPNONCE="$(printf '%s' "$FORM" | grep -o 'name="_wpnonce" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"//')"
+SAVED="$(curl -s -b "$JAR" --data-urlencode "_wpnonce=$WPNONCE" -d "save=1&tikkedo_api_key=&tikkedo_webhook_secret=&tikkedo_issuer_ruc=20131312954&tikkedo_emit_on=completed&tikkedo_send_email=1&tikkedo_series_boleta=b002&tikkedo_series_factura=B001&tikkedo_series_nc_boleta=BC01&tikkedo_series_nc_factura=FC1&tikkedo_default_tax_code=10" "$SITE/wp-admin/admin.php?page=wc-settings&tab=tikkedo")"
+printf '%s' "$SAVED" | grep -o 'La serie &quot;[A-Z0-9]*&quot; no es válida\|El RUC emisor &quot;[0-9]*&quot; no es válido' | sed 's/&quot;/"/g' | sort -u
+rm -f "$JAR"
+wp eval 'foreach (array("tikkedo_issuer_ruc","tikkedo_series_boleta","tikkedo_series_factura","tikkedo_series_nc_factura") as $o) echo $o, "=", get_option($o), "\n";'
+
 # GET /v1/documents/:id no devuelve customer.email: con una base local de Tikkedo se revisa la columna customer_email.
 # Uso: TIKKEDO_PG_CONTAINER=<contenedor de Postgres de la API local> e2e/run.sh
 if [ -n "${TIKKEDO_PG_CONTAINER:-}" ]; then
@@ -84,3 +134,9 @@ if [ -n "${TIKKEDO_PG_CONTAINER:-}" ]; then
   printf 'select id, coalesce(customer_email, %s) from documents where id in (%s);\n' "'(sin correo)'" "$IDS" \
     | docker exec -i "$TIKKEDO_PG_CONTAINER" sh -c 'psql -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}" -At'
 fi
+
+step "Auditoría 6: uninstall.php borra las opciones del plugin"
+wp eval 'echo "antes: ", count(array_filter(Tikkedo_Settings::OPTIONS, static fn($o) => false !== get_option($o))), " opciones\n";'
+wp plugin deactivate tikkedo >/dev/null
+wp plugin uninstall tikkedo --skip-delete
+wp eval 'foreach (array("tikkedo_api_key","tikkedo_webhook_secret","tikkedo_issuer_ruc","tikkedo_emit_on","tikkedo_send_email","tikkedo_series_boleta","tikkedo_series_factura","tikkedo_series_nc_boleta","tikkedo_series_nc_factura","tikkedo_default_tax_code") as $o) if (false !== get_option($o)) echo "QUEDA ", $o, "\n"; echo "después: revisado\n";'

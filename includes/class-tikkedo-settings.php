@@ -17,6 +17,28 @@ final class Tikkedo_Settings {
 	/** Campos que nunca se vuelven a mostrar completos. */
 	private const SECRETS = array( 'tikkedo_api_key', 'tikkedo_webhook_secret' );
 
+	/** Serie => letra con la que debe empezar (facturas y sus notas: F; boletas y sus notas: B). */
+	public const SERIES = array(
+		'tikkedo_series_factura'    => 'F',
+		'tikkedo_series_nc_factura' => 'F',
+		'tikkedo_series_boleta'     => 'B',
+		'tikkedo_series_nc_boleta'  => 'B',
+	);
+
+	/** Todas las opciones del plugin (uninstall.php las borra). */
+	public const OPTIONS = array(
+		'tikkedo_api_key',
+		'tikkedo_webhook_secret',
+		'tikkedo_issuer_ruc',
+		'tikkedo_emit_on',
+		'tikkedo_send_email',
+		'tikkedo_series_boleta',
+		'tikkedo_series_factura',
+		'tikkedo_series_nc_boleta',
+		'tikkedo_series_nc_factura',
+		'tikkedo_default_tax_code',
+	);
+
 	/**
 	 * Registra los hooks.
 	 */
@@ -27,6 +49,52 @@ final class Tikkedo_Settings {
 		foreach ( self::SECRETS as $id ) {
 			add_filter( 'woocommerce_admin_settings_sanitize_option_' . $id, array( __CLASS__, 'keep_secret' ), 10, 2 );
 		}
+		foreach ( array_keys( self::SERIES ) as $id ) {
+			add_filter( 'woocommerce_admin_settings_sanitize_option_' . $id, array( __CLASS__, 'sanitize_series' ), 10, 2 );
+		}
+		add_filter( 'woocommerce_admin_settings_sanitize_option_tikkedo_issuer_ruc', array( __CLASS__, 'sanitize_issuer_ruc' ), 10, 2 );
+	}
+
+	/**
+	 * Normaliza la serie (mayúsculas). Si no es válida, avisa y conserva la guardada.
+	 *
+	 * @param mixed $value  Valor sanitizado por WooCommerce.
+	 * @param array $option Definición del campo.
+	 */
+	public static function sanitize_series( $value, $option ): string {
+		$series = strtoupper( trim( (string) $value ) );
+		if ( self::valid_series( $series, self::SERIES[ $option['id'] ] ) ) {
+			return $series;
+		}
+		/* translators: 1: serie ingresada, 2: letra inicial. */
+		WC_Admin_Settings::add_error( sprintf( __( 'La serie "%1$s" no es válida: deben ser 4 caracteres, empezando con %2$s y seguidos de 3 letras o dígitos. Se conservó la anterior.', 'tikkedo' ), $series, self::SERIES[ $option['id'] ] ) );
+		return (string) get_option( $option['id'], $option['default'] ?? '' );
+	}
+
+	/**
+	 * Valida el RUC emisor (opcional). Si no es válido, avisa y conserva el guardado.
+	 *
+	 * @param mixed $value  Valor sanitizado por WooCommerce.
+	 * @param array $option Definición del campo.
+	 */
+	public static function sanitize_issuer_ruc( $value, $option ): string {
+		$ruc = trim( (string) $value );
+		if ( '' === $ruc || Tikkedo_Ruc::is_valid( $ruc ) ) {
+			return $ruc;
+		}
+		/* translators: %s: RUC ingresado. */
+		WC_Admin_Settings::add_error( sprintf( __( 'El RUC emisor "%s" no es válido. Se conservó el anterior.', 'tikkedo' ), $ruc ) );
+		return (string) get_option( $option['id'], '' );
+	}
+
+	/**
+	 * Serie válida para la API: 4 caracteres, la letra inicial indicada y 3 letras o dígitos.
+	 *
+	 * @param string $series Serie en mayúsculas.
+	 * @param string $prefix F o B.
+	 */
+	public static function valid_series( string $series, string $prefix ): bool {
+		return 1 === preg_match( '/^' . $prefix . '[A-Z0-9]{3}$/', $series );
 	}
 
 	/**

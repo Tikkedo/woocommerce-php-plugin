@@ -7,7 +7,7 @@ SDK_PATH="${SDK_PATH:-$(cd ../sdk-php-library && pwd)}"
 
 rm -rf dist
 mkdir -p dist/tikkedo
-cp -R tikkedo.php includes LICENSE README.md dist/tikkedo/
+cp -R tikkedo.php uninstall.php includes LICENSE README.md dist/tikkedo/
 sed "s|\"../sdk-php-library\"|\"$SDK_PATH\"|" composer.json > dist/tikkedo/composer.json
 composer install --no-dev --no-interaction --no-progress --working-dir=dist/tikkedo
 # El repositorio path copia también el vendor/ de desarrollo del SDK: no va en el zip.
