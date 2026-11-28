@@ -2,7 +2,7 @@
 
 Plugin de WooCommerce que emite la boleta o la factura electrónica de cada pedido ante SUNAT (Perú) con la [API de Tikkedo](https://docs.tikkedo.com), y la nota de crédito cuando el pedido se reembolsa.
 
-- El cliente elige boleta o factura en el checkout. Para la factura se pide el RUC, que se valida con su dígito verificador, y la razón social.
+- El cliente elige boleta o factura en el checkout, clásico o por bloques. Para la factura se pide el RUC, que se valida en el servidor con su dígito verificador, y la razón social.
 - El comprobante se emite cuando el pedido pasa a "Completado" o a "Procesando", según los ajustes.
 - El número, el estado y los enlaces al PDF y al XML quedan en el pedido. El cliente ve su comprobante y su PDF en "Mi cuenta".
 - Los webhooks de Tikkedo actualizan el estado del comprobante, por ejemplo cuando SUNAT acepta una boleta en el resumen diario.
@@ -12,9 +12,8 @@ El plugin no está publicado en wordpress.org. Se instala desde su zip de distri
 
 ## Requisitos
 
-- WordPress 6.4 o superior y WooCommerce 8.2 o superior.
+- WordPress 6.4 o superior y WooCommerce 9.8 o superior.
 - PHP 8.1 o superior, con `curl`, `json` y `mbstring`. Es el mínimo del [SDK de PHP de Tikkedo](https://github.com/Tikkedo/sdk-php-library), que el plugin usa para llamar a la API.
-- El checkout clásico (shortcode `[woocommerce_checkout]`). Ver [Limitaciones](#limitaciones).
 - Una cuenta de Tikkedo con su llave de API. Hoy solo está habilitado el sandbox (`tk_test_…`): con una llave `tk_live_…`, la API responde `403 PRODUCTION_NOT_ENABLED`.
 
 ## Instalación
@@ -38,6 +37,22 @@ En **WooCommerce › Ajustes › Tikkedo**:
 | Secreto del webhook | `whsec_…`. Igual que la llave, no se vuelve a mostrar completo. |
 
 La emisión se encola con Action Scheduler (incluido en WooCommerce), así que el cambio de estado del pedido no espera la respuesta de SUNAT.
+
+## Checkout
+
+El plugin agrega los mismos campos a los dos checkouts de WooCommerce:
+
+| Campo | Cuándo |
+|---|---|
+| Comprobante | Siempre: boleta o factura. |
+| DNI | Opcional, solo para boleta. Si se ingresa, debe tener 8 dígitos. |
+| RUC | Obligatorio para factura: 11 dígitos, prefijo 10, 15, 16, 17 o 20 y dígito verificador correcto. |
+| Razón social | Obligatoria para factura. |
+
+- **Checkout clásico** (shortcode `[woocommerce_checkout]`): los campos van al final de los datos de facturación (filtro `woocommerce_checkout_fields`).
+- **Checkout por bloques**: los campos se registran con la API de campos adicionales del checkout (`woocommerce_register_additional_checkout_field`), en la sección de información adicional del pedido. El RUC y la razón social solo se muestran y se exigen si se elige factura, y el DNI solo si se elige boleta. Estas reglas condicionales requieren WooCommerce 9.8 o superior.
+
+En los dos casos, la validación se hace en el servidor (también en `POST /wp-json/wc/store/v1/checkout`) y los valores se guardan en las mismas metas del pedido (`_billing_tikkedo_doc_type`, `_billing_tikkedo_ruc`, `_billing_tikkedo_razon_social` y `_billing_tikkedo_dni`), así que la emisión es la misma. Con el checkout por bloques, WooCommerce guarda además sus propias metas `_wc_other/tikkedo/…` y las muestra en el pedido.
 
 ## Cómo se arma el comprobante
 
@@ -87,7 +102,6 @@ La API entrega el PDF y el XML solo con la llave, así que el plugin los sirve d
 
 ## Limitaciones
 
-- **Checkout por bloques**: no está soportado. Los campos de boleta o factura usan el filtro `woocommerce_checkout_fields`, que solo aplica al checkout clásico. El plugin lo declara incompatible, así que WooCommerce lo advierte si su tienda usa el bloque de checkout. Soportarlo requiere registrar los campos con la API de campos adicionales del checkout por bloques y validar el RUC en ese flujo.
 - **Líneas gratuitas**: las líneas de monto cero se omiten. SUNAT trata los regalos como transferencia gratuita, que la API todavía no admite.
 - **Cargos negativos** (descuentos cargados como un cargo con monto negativo): la API no admite montos negativos y el pedido queda con un error. Use cupones.
 - **Reembolsos sin líneas**: no generan nota de crédito automática (ver [Notas de crédito](#notas-de-crédito)).
@@ -104,7 +118,7 @@ git clone https://github.com/Tikkedo/sdk-php-library.git
 git clone <este repositorio> woocommerce-php-plugin
 cd woocommerce-php-plugin
 composer install
-composer test        # PHPUnit: payload desde un pedido simulado, RUC, checkout y webhook. Sin WordPress.
+composer test        # PHPUnit: payload desde un pedido simulado, RUC, checkouts clásico y por bloques, y webhook. Sin WordPress.
 composer build       # dist/tikkedo.zip con el SDK dentro de vendor/
 ```
 
@@ -121,7 +135,7 @@ TIKKEDO_API_KEY="$(cat ruta/a/la/llave)" TIKKEDO_ISSUER_RUC=20000000001 e2e/run.
 docker compose -f e2e/docker-compose.yml down -v
 ```
 
-Cubre una factura con cupón y envío, una boleta sin DNI, un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. La llave se pasa por variable de entorno y no se escribe en archivos.
+Cubre una factura con cupón y envío, una boleta sin DNI, una factura hecha con el checkout por bloques por la Store API (y el rechazo de un RUC con dígito verificador incorrecto), un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. La llave se pasa por variable de entorno y no se escribe en archivos.
 
 ## Licencia
 

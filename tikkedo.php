@@ -7,7 +7,7 @@
  * Requires at least:    6.4
  * Requires PHP:         8.1
  * Requires Plugins:     woocommerce
- * WC requires at least: 8.2
+ * WC requires at least: 9.8
  * Author:               Tikkedo
  * Author URI:           https://tikkedo.com
  * License:              MIT
@@ -40,8 +40,7 @@ add_action(
 	static function () {
 		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
 			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
-			// Los campos de boleta o factura solo existen en el checkout clásico.
-			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, false );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
 		}
 	}
 );
@@ -55,6 +54,7 @@ add_action(
 		load_plugin_textdomain( 'tikkedo', false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
 		Tikkedo_Settings::init();
 		Tikkedo_Checkout::init();
+		Tikkedo_Checkout_Blocks::init();
 		Tikkedo_Emitter::init();
 		Tikkedo_Webhook::init();
 		Tikkedo_Order_View::init();

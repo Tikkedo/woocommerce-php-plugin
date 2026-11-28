@@ -56,6 +56,20 @@ curl -s -o /dev/null -w 'sin clave: %{http_code}\n' "$SITE/wp-admin/admin-post.p
 
 wp eval 'foreach (get_option("tikkedo_e2e_orders") as $id) { echo $id, " ", wp_json_encode(array_column(Tikkedo_Emitter::docs(wc_get_order($id)), "status", "number")), "\n"; }'
 
+step "Checkout por bloques (Store API) con los campos adicionales"
+J="$(mktemp)"
+COURSE_ID="$(wp eval 'echo wc_get_product_id_by_sku("CURSO-1");')"
+NONCE="$(curl -s -c "$J" -b "$J" -D - -o /dev/null "$SITE/?rest_route=/wc/store/v1/cart" | tr -d '\r' | awk 'tolower($1)=="nonce:" {print $2}')"
+store() { curl -s -c "$J" -b "$J" -H "Nonce: $NONCE" -H 'Content-Type: application/json' --data-raw "$2" "$SITE/?rest_route=/wc/store/v1/$1"; }
+store cart/add-item "{\"id\":$COURSE_ID,\"quantity\":1}" >/dev/null
+CHECKOUT='{"billing_address":{"first_name":"Luis","last_name":"Rojas","address_1":"Av. Brasil 456","city":"Lima","state":"LIM","postcode":"15001","country":"PE","email":"luis@example.com"},"payment_method":"cod","additional_fields":{"tikkedo/doc_type":"01","tikkedo/ruc":"RUC_AQUI","tikkedo/razon_social":"Comercial Andina SAC"}}'
+echo "RUC con dígito verificador incorrecto: $(store checkout "$(printf '%s' "$CHECKOUT" | sed 's/RUC_AQUI/20131312954/')" | php -r '$r=json_decode(stream_get_contents(STDIN),true); echo $r["data"]["status"] ?? "", " ", $r["message"] ?? "";')"
+BLOCKS_ORDER="$(store checkout "$(printf '%s' "$CHECKOUT" | sed 's/RUC_AQUI/20131312955/')" | php -r '$r=json_decode(stream_get_contents(STDIN),true); echo $r["order_id"] ?? ("ERROR " . json_encode($r));')"
+echo "Pedido por bloques: $BLOCKS_ORDER"
+rm -f "$J"
+wp eval-file /scenario.php blocks_order "$BLOCKS_ORDER"
+wp action-scheduler run --hooks=tikkedo_emit_order --force
+
 step "Reembolsos: total de la factura (motivo 01) y parcial de la boleta (motivo 07)"
 wp eval-file /scenario.php refunds
 wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force

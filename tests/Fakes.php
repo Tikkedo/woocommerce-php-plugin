@@ -20,3 +20,8 @@ final class FakeOrder {
 	public function get_billing_address_1() { return $this->billing['address_1'] ?? ''; }
 	public function get_billing_city() { return $this->billing['city'] ?? ''; }
 }
+
+final class FakeErrors {
+	public array $errors = array();
+	public function add( $code, $message ) { $this->errors[ $code ] = $message; }
+}

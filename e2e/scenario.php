@@ -71,8 +71,31 @@ switch ( $phase ) {
 			$coupon->set_amount( 10 );
 			$coupon->save();
 		}
+		if ( ! wc_get_product_id_by_sku( 'CURSO-1' ) ) {
+			// Producto virtual para el checkout por bloques: no necesita envío.
+			$course = new WC_Product_Simple();
+			$course->set_name( 'Curso en línea' );
+			$course->set_sku( 'CURSO-1' );
+			$course->set_regular_price( '118' );
+			$course->set_virtual( true );
+			$course->save();
+		}
+		update_option(
+			'woocommerce_cod_settings',
+			array(
+				'enabled'            => 'yes',
+				'title'              => 'Pago contra entrega',
+				'enable_for_virtual' => 'yes',
+			)
+		);
 		$fields = array_keys( WC()->checkout()->get_checkout_fields( 'billing' ) );
-		echo wp_json_encode( array( 'checkout_fields' => array_values( preg_grep( '/tikkedo/', $fields ) ) ) ), "\n";
+		echo wp_json_encode(
+			array(
+				'checkout_fields' => array_values( preg_grep( '/tikkedo/', $fields ) ),
+				'block_fields'    => array_keys( Automattic\WooCommerce\Blocks\Package::container()->get( Automattic\WooCommerce\Blocks\Domain\Services\CheckoutFields::class )->get_fields_for_location( 'order' ) ),
+				'course_id'       => wc_get_product_id_by_sku( 'CURSO-1' ),
+			)
+		), "\n";
 		break;
 
 	case 'orders':
@@ -139,6 +162,13 @@ switch ( $phase ) {
 		);
 		break;
 
+	case 'blocks_order':
+		// Pedido creado por la Store API (checkout por bloques): se marca como completado para emitir.
+		$order = wc_get_order( (int) $args[1] );
+		$order->update_status( 'completed' );
+		update_option( 'tikkedo_e2e_orders', array_merge( get_option( 'tikkedo_e2e_orders', array() ), array( $order->get_id() ) ) );
+		break;
+
 	case 'show':
 		$out = array();
 		foreach ( get_option( 'tikkedo_e2e_orders', array() ) as $id ) {
@@ -154,6 +184,7 @@ switch ( $phase ) {
 				'api'    => $docs ? Tikkedo_Emitter::client()->documents->retrieve( $docs[0]['id'] )['totals']['total'] : null,
 				'key'    => $order->get_order_key(),
 				'error'  => $order->get_meta( Tikkedo_Emitter::ERROR ),
+				'meta'   => array_filter( array_map( static fn( $k ) => $order->get_meta( $k ), Tikkedo_Checkout_Blocks::FIELDS ) ),
 				'docs'   => $docs,
 				'notes'  => array_map( static fn( $n ) => $n->content, wc_get_order_notes( array( 'order_id' => $id ) ) ),
 			);
