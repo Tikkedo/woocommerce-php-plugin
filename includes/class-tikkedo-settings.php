@@ -44,6 +44,7 @@ final class Tikkedo_Settings {
 			'series_nc_boleta'  => (string) get_option( 'tikkedo_series_nc_boleta', 'BC01' ),
 			'emit_on'           => (string) get_option( 'tikkedo_emit_on', 'completed' ),
 			'default_tax_code'  => (string) get_option( 'tikkedo_default_tax_code', '10' ),
+			'send_email'        => (string) get_option( 'tikkedo_send_email', 'yes' ),
 			'webhook_secret'    => (string) get_option( 'tikkedo_webhook_secret', '' ),
 		);
 	}
@@ -139,6 +140,14 @@ final class Tikkedo_Settings {
 					'completed'  => __( 'Cuando el pedido pasa a "Completado"', 'tikkedo' ),
 					'processing' => __( 'Cuando el pedido pasa a "Procesando"', 'tikkedo' ),
 				),
+			),
+			array(
+				'type'     => 'checkbox',
+				'id'       => 'tikkedo_send_email',
+				'title'    => __( 'Correo al cliente', 'tikkedo' ),
+				'desc'     => __( 'Enviar el comprobante al correo del cliente', 'tikkedo' ),
+				'desc_tip' => __( 'Tikkedo envía el PDF y el XML al correo de facturación del pedido cuando SUNAT acepta el comprobante.', 'tikkedo' ),
+				'default'  => 'yes',
 			),
 			array(
 				'type'    => 'text',

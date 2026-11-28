@@ -19,6 +19,7 @@ final class FakeOrder {
 	public function get_billing_last_name() { return $this->billing['last_name'] ?? ''; }
 	public function get_billing_address_1() { return $this->billing['address_1'] ?? ''; }
 	public function get_billing_city() { return $this->billing['city'] ?? ''; }
+	public function get_billing_email() { return $this->billing['email'] ?? ''; }
 }
 
 final class FakeErrors {

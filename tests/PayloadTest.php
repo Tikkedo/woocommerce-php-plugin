@@ -70,6 +70,16 @@ final class PayloadTest extends TestCase {
 		$this->assertSame( '50', $items[0]['unitPrice'] );
 	}
 
+	public function test_customer_email_follows_the_setting(): void {
+		$order = new FakeOrder( array( new FakeLine( 'Café', 1, 10, 1.8 ) ), array(), 'PEN', array( 'email' => 'ana@example.com' ) );
+
+		$this->assertSame( 'ana@example.com', Tikkedo_Payload::document( $order, array( 'send_email' => 'yes' ) + self::SETTINGS )['customer']['email'] );
+		$this->assertArrayNotHasKey( 'email', Tikkedo_Payload::document( $order, array( 'send_email' => 'no' ) + self::SETTINGS )['customer'] );
+
+		$invalid = new FakeOrder( array( new FakeLine( 'Café', 1, 10, 1.8 ) ), array(), 'PEN', array( 'email' => 'no-es-correo' ) );
+		$this->assertArrayNotHasKey( 'email', Tikkedo_Payload::document( $invalid, array( 'send_email' => 'yes' ) + self::SETTINGS )['customer'] );
+	}
+
 	public function test_boleta_with_dni(): void {
 		$order = new FakeOrder( array( new FakeLine( 'Café', 1, 10, 1.8 ) ), array( '_billing_tikkedo_dni' => '12345678' ) );
 

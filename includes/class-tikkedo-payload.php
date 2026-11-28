@@ -29,7 +29,7 @@ final class Tikkedo_Payload {
 	 * Factura o boleta del pedido.
 	 *
 	 * @param object $order           Pedido (WC_Order).
-	 * @param array  $settings        Ajustes: issuer_ruc, series_factura, series_boleta, default_tax_code.
+	 * @param array  $settings        Ajustes: issuer_ruc, series_factura, series_boleta, default_tax_code, send_email.
 	 * @return array<string, mixed>
 	 * @throws InvalidArgumentException Si el pedido no se puede facturar.
 	 */
@@ -47,7 +47,7 @@ final class Tikkedo_Payload {
 				'documentType' => $type,
 				'series'       => self::FACTURA === $type ? $settings['series_factura'] : $settings['series_boleta'],
 				'currency'     => $currency,
-				'customer'     => self::customer( $order ),
+				'customer'     => self::customer( $order, ( $settings['send_email'] ?? 'yes' ) === 'yes' ),
 				'items'        => self::items( $order->get_items( self::LINE_TYPES ), $settings['default_tax_code'] ),
 			)
 		);
@@ -96,12 +96,30 @@ final class Tikkedo_Payload {
 	}
 
 	/**
-	 * Cliente del comprobante.
+	 * Cliente del comprobante. Con $send_email, lleva el correo de facturación: Tikkedo le envía el PDF y el XML cuando
+	 * SUNAT acepta el comprobante (las boletas, cuando acepta su resumen diario).
+	 *
+	 * @param object $order      Pedido.
+	 * @param bool   $send_email Si se incluye customer.email.
+	 * @return array<string, string>
+	 */
+	public static function customer( $order, bool $send_email = false ): array {
+		$customer = self::identity( $order );
+		$email    = trim( (string) $order->get_billing_email() );
+		// Un correo inválido haría fallar la emisión (422): se omite y el comprobante se emite sin envío por correo.
+		if ( $send_email && strlen( $email ) <= 254 && false !== filter_var( $email, FILTER_VALIDATE_EMAIL ) ) {
+			$customer['email'] = $email;
+		}
+		return $customer;
+	}
+
+	/**
+	 * Documento, nombre y dirección del cliente.
 	 *
 	 * @param object $order Pedido.
 	 * @return array<string, string>
 	 */
-	public static function customer( $order ): array {
+	private static function identity( $order ): array {
 		if ( self::FACTURA === self::document_type( $order ) ) {
 			$customer = array(
 				'documentType'   => '6',

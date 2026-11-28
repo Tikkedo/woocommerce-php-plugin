@@ -73,4 +73,14 @@ wp action-scheduler run --hooks=tikkedo_emit_order --force
 step "Reembolsos: total de la factura (motivo 01) y parcial de la boleta (motivo 07)"
 wp eval-file /scenario.php refunds
 wp action-scheduler run --hooks=tikkedo_emit_order,tikkedo_emit_credit_note --force
-wp eval-file /scenario.php show
+FINAL="$(wp eval-file /scenario.php show)"
+printf '%s\n' "$FINAL"
+
+# GET /v1/documents/:id no devuelve customer.email: con una base local de Tikkedo se revisa la columna customer_email.
+# Uso: TIKKEDO_PG_CONTAINER=<contenedor de Postgres de la API local> e2e/run.sh
+if [ -n "${TIKKEDO_PG_CONTAINER:-}" ]; then
+  step "Correo del cliente en los comprobantes (customer_email)"
+  IDS="$(printf '%s' "$FINAL" | php -r '$s=json_decode(stream_get_contents(STDIN),true); $ids=[]; foreach($s as $o) foreach($o["docs"] as $d) $ids[]="\x27".$d["id"]."\x27"; echo implode(",", $ids);')"
+  printf 'select id, coalesce(customer_email, %s) from documents where id in (%s);\n' "'(sin correo)'" "$IDS" \
+    | docker exec -i "$TIKKEDO_PG_CONTAINER" sh -c 'psql -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}" -At'
+fi

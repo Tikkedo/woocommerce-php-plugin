@@ -4,7 +4,7 @@ Plugin de WooCommerce que emite la boleta o la factura electrónica de cada pedi
 
 - El cliente elige boleta o factura en el checkout, clásico o por bloques. Para la factura se pide el RUC, que se valida en el servidor con su dígito verificador, y la razón social.
 - El comprobante se emite cuando el pedido pasa a "Completado" o a "Procesando", según los ajustes.
-- El número, el estado y los enlaces al PDF y al XML quedan en el pedido. El cliente ve su comprobante y su PDF en "Mi cuenta".
+- El número, el estado y los enlaces al PDF y al XML quedan en el pedido. El cliente ve su comprobante y su PDF en "Mi cuenta" y, si está activado, Tikkedo se los envía por correo.
 - Los webhooks de Tikkedo actualizan el estado del comprobante, por ejemplo cuando SUNAT acepta una boleta en el resumen diario.
 - Si la emisión falla, queda una nota en el pedido y un botón para reintentar.
 
@@ -33,6 +33,7 @@ En **WooCommerce › Ajustes › Tikkedo**:
 | RUC emisor | Solo si su cuenta de Tikkedo tiene varias empresas. Sin este dato, la API responde `422 ISSUER_REQUIRED`. |
 | Emitir el comprobante | Al pasar el pedido a "Completado" (por defecto) o a "Procesando". |
 | Series | Boletas (`B001`), facturas (`F001`) y sus notas de crédito (`BC01`, `FC01`). Use series propias para las notas: el correlativo es por serie. |
+| Correo al cliente | "Enviar el comprobante al correo del cliente", activado por defecto. Envía el correo de facturación del pedido en `customer.email`, y Tikkedo le manda el PDF y el XML al cliente. |
 | Afectación de las líneas sin impuesto | Para las líneas en las que WooCommerce no calculó impuesto: gravado (el precio incluye IGV), exonerado o inafecto. |
 | Secreto del webhook | `whsec_…`. Igual que la llave, no se vuelve a mostrar completo. |
 
@@ -67,6 +68,9 @@ En los dos casos, la validación se hace en el servidor (también en `POST /wp-j
 | Factura | Cliente con RUC (`documentType: "6"`), razón social y la dirección de facturación. |
 | Boleta con DNI | `documentType: "1"`. |
 | Boleta sin DNI | `documentType: "0"` (sin documento) y el nombre de facturación. |
+| Correo de facturación | `customer.email`, si la casilla "Enviar el comprobante al correo del cliente" está activada y el correo es válido. Un correo inválido se omite para no frenar la emisión. Las notas de crédito llevan el mismo correo que su comprobante. |
+
+Con `customer.email`, Tikkedo envía el PDF y el XML firmado al cliente cuando SUNAT acepta la factura o la nota. Las boletas y sus notas se envían cuando SUNAT acepta el resumen diario que las incluye. Ver [Correo al cliente](https://docs.tikkedo.com/panel/correo-al-cliente/).
 
 El DNI es opcional en la boleta. La documentación de la API no fija un monto a partir del cual sea obligatorio, así que el plugin no lo exige. Si su negocio debe pedirlo, por ejemplo por el monto de la venta, valídelo en su tienda.
 
@@ -135,7 +139,7 @@ TIKKEDO_API_KEY="$(cat ruta/a/la/llave)" TIKKEDO_ISSUER_RUC=20000000001 e2e/run.
 docker compose -f e2e/docker-compose.yml down -v
 ```
 
-Cubre una factura con cupón y envío, una boleta sin DNI, una factura hecha con el checkout por bloques por la Store API (y el rechazo de un RUC con dígito verificador incorrecto), un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. La llave se pasa por variable de entorno y no se escribe en archivos.
+Cubre una factura con cupón y envío, una boleta sin DNI, una factura hecha con el checkout por bloques por la Store API (y el rechazo de un RUC con dígito verificador incorrecto), un error de validación con su reintento, un webhook firmado (válido e inválido), la descarga del PDF y las notas de crédito total y parcial. Con `TIKKEDO_PG_CONTAINER=<contenedor de Postgres de la API local>`, revisa además que cada comprobante tenga el correo de facturación en `customer_email`, porque `GET /v1/documents/{id}` no lo devuelve. La llave se pasa por variable de entorno y no se escribe en archivos.
 
 ## Licencia
 

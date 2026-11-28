@@ -177,11 +177,12 @@ switch ( $phase ) {
 				static fn( $d ) => array_intersect_key( $d, array_flip( array( 'id', 'type', 'number', 'status', 'links', 'refund_id' ) ) ) + array( 'items' => count( $d['items'] ) ),
 				array_values( Tikkedo_Emitter::docs( $order ) )
 			);
+			$api   = $docs ? Tikkedo_Emitter::client()->documents->retrieve( $docs[0]['id'] ) : null;
 			$out[] = array(
 				'order'  => $id,
 				'total'  => $order->get_total(),
 				// Total que calculó Tikkedo para el comprobante; debe coincidir con el del pedido.
-				'api'    => $docs ? Tikkedo_Emitter::client()->documents->retrieve( $docs[0]['id'] )['totals']['total'] : null,
+				'api'    => $api ? $api['totals']['total'] : null,
 				'key'    => $order->get_order_key(),
 				'error'  => $order->get_meta( Tikkedo_Emitter::ERROR ),
 				'meta'   => array_filter( array_map( static fn( $k ) => $order->get_meta( $k ), Tikkedo_Checkout_Blocks::FIELDS ) ),
