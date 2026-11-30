@@ -99,6 +99,22 @@ final class PayloadTest extends TestCase {
 		Tikkedo_Payload::items( array( new FakeLine( 'Polo', 1, 10, 1.8 ), new FakeLine( 'Descuento', 1, -5, 0 ) ), '10' );
 	}
 
+	/** Impuestos redondeados en el subtotal: 1.004 + 1.004 + 10.034 son 12.04 en el pedido y 12.03 sumando líneas redondeadas. */
+	public function test_rounding_cents_go_to_the_largest_line(): void {
+		$lines = static fn( int $sign ) => array( new FakeLine( 'A', $sign, $sign * 0.85, $sign * 0.154 ), new FakeLine( 'B', $sign, $sign * 0.85, $sign * 0.154 ), new FakeLine( 'C', $sign * 2, $sign * 8.5, $sign * 1.534 ) );
+		$price = static fn( array $payload ) => array_column( $payload['items'], 'unitPrice' );
+		$order = new FakeOrder( $lines( 1 ) );
+		self::assertSame( array( '1', '1', '5.02' ), $price( Tikkedo_Payload::document( $order, self::SETTINGS ) ) );
+		$refund = new FakeOrder( $lines( -1 ) );
+		$note   = Tikkedo_Payload::credit_note( array( 'type' => '03', 'number' => 'B001-7', 'currency' => 'PEN', 'customer' => array() ), $refund, false, self::SETTINGS );
+		self::assertSame( array( '1', '1', '5.02' ), $price( $note ) );
+		// Los demás casos: cuadra, o la diferencia no es de redondeo.
+		foreach ( array( 12.03, 12.06, 11.0 ) as $total ) {
+			$order->total = $total;
+			self::assertSame( array( '1', '1', '5.015' ), $price( Tikkedo_Payload::document( $order, self::SETTINGS ) ), (string) $total );
+		}
+	}
+
 	public function test_full_credit_note_reuses_invoice_items(): void {
 		$invoice = array(
 			'type'      => '01',

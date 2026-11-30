@@ -12,7 +12,9 @@ final class FakeLine {
 final class FakeOrder {
 	/** @param FakeLine[] $lines */
 	public function __construct( private array $lines, private array $meta = array(), private string $currency = 'PEN', private array $billing = array() ) {}
+	public ?float $total = null;
 	public function get_items( $types = 'line_item' ) { return $this->lines; }
+	public function get_total() { return $this->total ?? round( array_sum( array_map( static fn( $l ) => $l->get_total() + $l->get_total_tax(), $this->lines ) ), 2 ); }
 	public function get_meta( $key ) { return $this->meta[ $key ] ?? ''; }
 	public function get_currency() { return $this->currency; }
 	public function get_billing_first_name() { return $this->billing['first_name'] ?? ''; }

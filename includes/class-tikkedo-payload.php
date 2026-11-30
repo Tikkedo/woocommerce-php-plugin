@@ -48,7 +48,7 @@ final class Tikkedo_Payload {
 				'series'       => self::FACTURA === $type ? $settings['series_factura'] : $settings['series_boleta'],
 				'currency'     => $currency,
 				'customer'     => self::customer( $order, ( $settings['send_email'] ?? 'yes' ) === 'yes' ),
-				'items'        => self::items( $order->get_items( self::LINE_TYPES ), $settings['default_tax_code'] ),
+				'items'        => self::items( $order->get_items( self::LINE_TYPES ), $settings['default_tax_code'], false, (float) $order->get_total() ),
 			)
 		);
 	}
@@ -67,7 +67,7 @@ final class Tikkedo_Payload {
 	 * @throws InvalidArgumentException Si el reembolso parcial no tiene ítems.
 	 */
 	public static function credit_note( array $invoice, $refund, bool $full, array $settings ): array {
-		$items = $full ? $invoice['items'] : self::items( $refund->get_items( self::LINE_TYPES ), $settings['default_tax_code'], true );
+		$items = $full ? $invoice['items'] : self::items( $refund->get_items( self::LINE_TYPES ), $settings['default_tax_code'], true, (float) $refund->get_total() );
 
 		return self::issuer(
 			$invoice['issuerRuc'] ?? '',
@@ -160,11 +160,13 @@ final class Tikkedo_Payload {
 	 * @param iterable $lines            Líneas del pedido o del reembolso (productos, envío, cargos).
 	 * @param string   $default_tax_code Afectación de las líneas sin impuesto en WooCommerce: 10, 20 o 30.
 	 * @param bool     $is_refund        Si las líneas son de un reembolso.
+	 * @param float|null $total           Total del pedido o del reembolso (negativo); null no ajusta los céntimos.
 	 * @return array<int, array<string, mixed>>
 	 * @throws InvalidArgumentException Si no hay ítems con monto o hay un cargo negativo.
 	 */
-	public static function items( iterable $lines, string $default_tax_code, bool $is_refund = false ): array {
+	public static function items( iterable $lines, string $default_tax_code, bool $is_refund = false, ?float $total = null ): array {
 		$items = array();
+		$lines_total = array();
 		// Los reembolsos traen cantidades y montos negativos.
 		$sign = $is_refund ? -1 : 1;
 		foreach ( $lines as $line ) {
@@ -183,7 +185,8 @@ final class Tikkedo_Payload {
 				$quantity = 1.0; // Reembolso de un monto sin cantidad.
 			}
 
-			$items[] = array(
+			$lines_total[] = $gross;
+			$items[]       = array(
 				'description' => self::cut( (string) $line->get_name() ),
 				'quantity'    => self::amount( $quantity ),
 				'unitPrice'   => self::amount( $gross / $quantity ),
@@ -193,6 +196,19 @@ final class Tikkedo_Payload {
 
 		if ( array() === $items ) {
 			throw new InvalidArgumentException( __( 'No hay ítems con monto para emitir el comprobante.', 'tikkedo' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Se escapa al mostrarse.
+		}
+
+		if ( null !== $total ) {
+			// Con los impuestos redondeados en el subtotal, las líneas redondeadas no suman el pedido: los céntimos van a la
+			// línea mayor. Una diferencia más grande que el redondeo no es nuestra (por ejemplo, otro plugin) y no se toca.
+			$diff = round( $sign * $total - array_sum( $lines_total ), 2 );
+			if ( 0.0 !== $diff && abs( $diff ) <= 0.005 * count( $items ) + 0.005 ) {
+				$i     = array_search( max( $lines_total ), $lines_total, true );
+				$gross = round( $lines_total[ $i ] + $diff, 2 );
+				if ( $gross > 0 ) {
+					$items[ $i ]['unitPrice'] = self::amount( $gross / (float) $items[ $i ]['quantity'] );
+				}
+			}
 		}
 
 		return $items;

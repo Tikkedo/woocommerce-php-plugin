@@ -74,7 +74,7 @@ Con `customer.email`, Tikkedo envía el PDF y el XML firmado al cliente cuando S
 
 El DNI es opcional en la boleta. La documentación de la API no fija un monto a partir del cual sea obligatorio, así que el plugin no lo exige. Si su negocio debe pedirlo, por ejemplo por el monto de la venta, valídelo en su tienda.
 
-Tikkedo calcula el valor de venta y el IGV por línea, con redondeo al céntimo. Si la tasa de impuesto de WooCommerce no es la del comprobante, o por el redondeo, el total del comprobante puede diferir en céntimos del total del pedido.
+El total del comprobante es el del pedido, al céntimo. Tikkedo parte cada importe con IGV en valor e IGV sin cambiarlo, así que el comprobante suma lo mismo que los ítems enviados, sea cual sea la tasa. Si WooCommerce redondea los impuestos en el subtotal, los céntimos de redondeo van al ítem de mayor importe.
 
 ### Idempotencia
 
