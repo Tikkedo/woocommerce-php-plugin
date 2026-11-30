@@ -154,8 +154,8 @@ final class Tikkedo_Payload {
 	/**
 	 * Ítems con su precio unitario con IGV.
 	 *
-	 * El precio sale del total de la línea después de cupones (get_total), así que el descuento ya va restado: la API
-	 * no acepta montos negativos ni un campo de descuento.
+	 * El precio sale del total de la línea después de cupones (get_total), así que el descuento ya va restado: no
+	 * se envía además en el campo discount de la API, que lo restaría dos veces.
 	 *
 	 * @param iterable $lines            Líneas del pedido o del reembolso (productos, envío, cargos).
 	 * @param string   $default_tax_code Afectación de las líneas sin impuesto en WooCommerce: 10, 20 o 30.

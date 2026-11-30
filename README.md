@@ -62,7 +62,7 @@ En los dos casos, la validación se hace en el servidor (también en `POST /wp-j
 | Productos, envío y cargos | Un ítem por línea, con `unitPrice` (precio unitario **con** IGV) = (total de la línea + su impuesto) / cantidad. |
 | Línea con impuesto en WooCommerce | `taxCode: "10"` (gravado). |
 | Línea sin impuesto | La afectación configurada en los ajustes. |
-| Cupones | Ya están restados del total de cada línea: la API no acepta montos negativos. |
+| Cupones | Ya están restados del total de cada línea; no se envían además como descuento. |
 | Líneas de monto cero (por ejemplo, envío gratis) | No se envían. |
 | Moneda | La del pedido: `PEN`, `USD` o `EUR`. Otra moneda deja un error en el pedido. |
 | Factura | Cliente con RUC (`documentType: "6"`), razón social y la dirección de facturación. |
